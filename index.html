@@ -263,13 +263,13 @@ function sound(n){const s=audio.createBufferSource();if(!sounds[n])return;s.buff
 function move(u){const m=game.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});sound(m.captured?"Capture":"Move");masters();recent();return m}
 // ---------- Ablauf ----------
 // ---------- Warteschlange für Fehler ----------
-const FIRST=2, SECOND=10;   // Wiederholung nach so vielen Runden
+const FIRST=2, SECOND=10, GAP=2;   // Wiederholung nach Runden; normale Runden dazwischen
 let queued=JSON.parse(localStorage.getItem("queue")||"{}"), rounds=JSON.parse(localStorage.getItem("rounds")||'{"b":0,"w":0}');
-let clean=true, counted=false, plan=null, startFen="", lastReview=false;
+let clean=true, counted=false, plan=null, planId=null, startFen="", normal=GAP;
 const save=()=>localStorage.setItem("queue",JSON.stringify(queued));
 function showQueue(){
-  const n=Object.keys(queued).filter(id=>id[0]==me).length;
-  $("hint").textContent=`Review moves in queue: ${n}`;
+  const list=Object.entries(queued).filter(([id])=>id[0]==me), last=list.filter(([,x])=>x.stage==1).length;
+  $("hint").textContent=`Review moves in queue: ${list.length} (${last} waiting for final check)`;
 }
 function grade(k,ok){
   if(!counted){counted=true;rounds[me]++;localStorage.setItem("rounds",JSON.stringify(rounds))}
@@ -282,17 +282,29 @@ function grade(k,ok){
   }
   save();showQueue();
 }
-function pickReview(){    // höchstens jede zweite Runde, ältester fälliger Fehler zuerst
+function pickReview(){    // am längsten nicht versuchter fälliger Fehler zuerst
   const due=Object.entries(queued).filter(([id,x])=>id[0]==me&&x.due<=rounds[me]+1&&starts.includes(x.start)&&tree[id.slice(1)])
-    .sort((a,b)=>a[1].due-b[1].due);
-  const item=!lastReview&&due.length?due[0][1]:null;
-  lastReview=!!item; return item;
+    .sort((a,b)=>(a[1].tried||0)-(b[1].tried||0)||a[1].due-b[1].due);
+  const pick=normal>=GAP&&due.length?due[0]:null;
+  normal=pick?0:normal+1;
+  if(pick){pick[1].tried=rounds[me]+1;save()}
+  return pick;
+}
+// Anderer Studienzug verlässt den gemerkten Weg: nach 3 Mal entfällt der Eintrag
+function checkPath(u){
+  if(!plan||!queued[planId]) return;
+  const hist=game.history({verbose:true}).map(uci);
+  if(hist.length<plan.length&&hist.every((x,j)=>x==plan[j])&&u!=plan[hist.length]){
+    queued[planId].skipped=(queued[planId].skipped||0)+1;
+    if(queued[planId].skipped>=3) delete queued[planId];
+    save();showQueue();
+  }
 }
 function restart(){
   if(!starts.length) return; run++;
   const review=pickReview();
-  plan=review?review.path:null;
-  startFen=review?review.start:starts[Math.random()*starts.length|0];
+  plan=review?review[1].path:null; planId=review?review[0]:null;
+  startFen=review?review[1].start:starts[Math.random()*starts.length|0];
   game=new Chess(startFen);
   arrows=[];mark=sel=cand=drag=null;clean=true;counted=false;adding=false;own={};$("add").hidden=true;$("tab").innerHTML="";
   showQueue();masters();recent();draw();next(run);
@@ -332,7 +344,7 @@ function attempt(from,to){
   if(!m) return;
   const u=uci(m), fen=game.fen();
   if(!adding&&!tree[key(fen)].has(u)){grade(key(fen),false);sound("Error");mark=[to,"✘","#d93636"];say(m.san+" is not the study move","#e5605a");return}
-  arrows=[];busy=true;move(u);
+  arrows=[];busy=true;if(!adding)checkPath(u);move(u);
   if(adding){cand={fen,u,san:m.san};mark=[to,"✚","#f0a030"];$("add").hidden=false;say(m.san+": add to study?","#f0a030")}
   else{mark=[to,"✔","#629924"];grade(key(fen),true);say(`${m.san} is correct!`,"#7fbf3f");next(run)}
 }
