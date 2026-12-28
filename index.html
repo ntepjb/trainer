@@ -77,8 +77,7 @@ async function load(){
     const chapters=ofSide(await download());
     if(id!=run) return;
     if(!chapters.length) throw Error(`No chapter named "${sideLabel()}" in this study`);
-    links={};
-    const walk=n=>n.kids.forEach(c=>{(tree[key(n.fen)]??=new Set()).add(c.uci);(links[key(n.fen)]??=new Set()).add(key(c.fen));walk(c)});
+    const walk=n=>n.kids.forEach(c=>{(tree[key(n.fen)]??=new Set()).add(c.uci);walk(c)});
     for(const g of chapters){starts.push(g.root.fen);walk(g.root)}
     $("set").hidden=true;
     const user=$("cc").value.trim().toLowerCase();
@@ -263,32 +262,40 @@ function draw(){
 function sound(n){const s=audio.createBufferSource();if(!sounds[n])return;s.buffer=sounds[n];s.connect(audio.destination);s.start()}
 function move(u){const m=game.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});sound(m.captured?"Capture":"Move");masters();recent();return m}
 // ---------- Ablauf ----------
-// ---------- Spaced Repetition (Leitner) ----------
-const DAYS=[0,1,3,7,21], BOOST=3;   // Abstände je Box; Einfluss der Dringlichkeit
-let cards=JSON.parse(localStorage.getItem("cards")||"{}"), links={}, failed=null;
-function dueScore(k){          // 1 = verfehlt, .8 = fällig, .6 = neu, 0 = sicher
-  const c=cards[me+k]; if(!c) return .6;
-  return Date.now()<c.due?0:c.box==0?1:.8;
+// ---------- Warteschlange für Fehler ----------
+const FIRST=2, SECOND=10;   // Wiederholung nach so vielen Runden
+let queued=JSON.parse(localStorage.getItem("queue")||"{}"), rounds=JSON.parse(localStorage.getItem("rounds")||'{"b":0,"w":0}');
+let clean=true, counted=false, plan=null, startFen="", lastReview=false;
+const save=()=>localStorage.setItem("queue",JSON.stringify(queued));
+function showQueue(){
+  const n=Object.keys(queued).filter(id=>id[0]==me).length;
+  $("hint").textContent=`Review moves in queue: ${n}`;
 }
-function urgency(k,seen=new Set()){
-  if(seen.has(k)) return 0; seen.add(k);
-  let u=(k.split(" ")[1]==me&&tree[k])?dueScore(k):0;
-  for(const next of links[k]||[]) u=Math.max(u,.9*urgency(next,seen));
-  return u;
+function grade(k,ok){
+  if(!counted){counted=true;rounds[me]++;localStorage.setItem("rounds",JSON.stringify(rounds))}
+  const id=me+k, item=queued[id];
+  if(!ok){    // Weg bis zur Stellung merken
+    clean=false;
+    queued[id]={stage:0,due:rounds[me]+FIRST,start:startFen,path:game.history({verbose:true}).map(uci)};
+  }else if(item&&clean&&rounds[me]>=item.due){
+    if(item.stage==0){item.stage=1;item.due=rounds[me]+SECOND}else delete queued[id];
+  }
+  save();showQueue();
 }
-function grade(k,ok){          // nur der erste Versuch zählt
-  const id=me+k, old=cards[id];
-  if(!ok){failed=id;cards[id]={box:0,due:0}}
-  else if(failed==id) return "Box 1/5, still due";
-  else if(!old||Date.now()>=old.due){const box=Math.min((old?.box??0)+1,4);cards[id]={box,due:Date.now()+DAYS[box]*864e5}}
-  localStorage.setItem("cards",JSON.stringify(cards));
-  const c=cards[id], days=Math.max(0,Math.ceil((c.due-Date.now())/864e5));
-  return `Box ${c.box+1}/5, review ${days?`in ${days} d`:"now"}`;
+function pickReview(){    // höchstens jede zweite Runde, ältester fälliger Fehler zuerst
+  const due=Object.entries(queued).filter(([id,x])=>id[0]==me&&x.due<=rounds[me]+1&&starts.includes(x.start)&&tree[id.slice(1)])
+    .sort((a,b)=>a[1].due-b[1].due);
+  const item=!lastReview&&due.length?due[0][1]:null;
+  lastReview=!!item; return item;
 }
 function restart(){
-  if(!starts.length) return; run++; game=new Chess(starts[Math.random()*starts.length|0]);
-  arrows=[];mark=sel=cand=drag=failed=null;$("hint").textContent="";adding=false;own={};$("add").hidden=true;$("tab").innerHTML="";
-  masters();recent();draw();next(run);
+  if(!starts.length) return; run++;
+  const review=pickReview();
+  plan=review?review.path:null;
+  startFen=review?review.start:starts[Math.random()*starts.length|0];
+  game=new Chess(startFen);
+  arrows=[];mark=sel=cand=drag=null;clean=true;counted=false;adding=false;own={};$("add").hidden=true;$("tab").innerHTML="";
+  showQueue();masters();recent();draw();next(run);
 }
 function next(id){
   if(id!=run) return;
@@ -307,20 +314,14 @@ async function white(id){
   let list=[...new Set([...study,...Object.keys(n)])], w=list.map(u=>n[u]||0), sum=w.reduce((a,b)=>a+b,0);
   if(!sum){list=[...study];w=list.map(()=>1);sum=list.length}
   if(!sum) return say("No moves – tap New");
-  const after=u=>{const c=new Chess(fen);c.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});return key(c.fen())};
-  const urg={}; for(const u of study) urg[u]=urgency(after(u));
-  // Dringlichkeit verteilt nur innerhalb der Studienzüge um; ihr Gesamtanteil bleibt
-  const boost=w.map((x,j)=>x*(1+BOOST*(urg[list[j]]||0)));
-  const inStudy=a=>a.reduce((t,x,j)=>study.has(list[j])?t+x:t,0), scale=inStudy(w)/(inStudy(boost)||1);
-  w=w.map((x,j)=>study.has(list[j])?boost[j]*scale:x);
-  const chance=Object.fromEntries(list.map((u,j)=>[u,w[j]/sum]));
   let r=Math.random()*sum, i=0; while((r-=w[i])>=0) i++;
-  const played=list[i], top=[played,...Object.keys(n).filter(u=>u!=played).sort((a,b)=>n[b]-n[a]).slice(0,3)];
+  const hist=game.history({verbose:true}).map(uci);
+  const forced=plan&&hist.every((u,j)=>u==plan[j])?plan[hist.length]:null;
+  const played=forced&&list.includes(forced)?forced:list[i], top=[played,...Object.keys(n).filter(u=>u!=played).sort((a,b)=>n[b]-n[a]).slice(0,3)];
   own={}; const rows=top.map(u=>{const c=new Chess(fen),m=c.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});return{u,san:m.san,fen:c.fen(),sf:"…"}});
   arrows=rows.map(x=>[x.u,pct(n[x.u]||0,total)]);
-  const table=()=>{if(id!=run||arrowsFen!=fen) return; $("tab").innerHTML="<tr><th>Move<th>DB<th>Urg<th>Pick<th>SF<th>W<th>D<th>L<th>Li<th>cc"+rows.map(x=>`<tr><td>${x.san}<td>${pct(n[x.u]||0,total)}<td>${x.u in urg?`<b style="color:hsl(${110-110*urg[x.u]},70%,55%)">${Math.round(100*urg[x.u])}</b>`:"–"}<td>${pct(chance[x.u]||0,1)}<td>${x.sf}${cells(own[x.u])}`).join("")};
+  const table=()=>{if(id!=run||arrowsFen!=fen) return; $("tab").innerHTML="<tr><th>Move<th>DB<th>SF<th>W<th>D<th>L<th>Li<th>cc"+rows.map(x=>`<tr><td>${x.san}<td>${pct(n[x.u]||0,total)}<td>${x.sf}${cells(own[x.u])}`).join("")};
   arrowsFen=fen; table(); move(played);
-  $("hint").textContent=`Urg 0–100: how due the study positions behind a move are. Pick = chance to be played. Urg only shifts weight between study moves; moves outside the study keep their DB share.`;
   mine(fen).then(s=>{if(id==run&&arrowsFen==fen){own=s;table();draw()}}).catch(e=>say(e.message,"#e5605a"));
   rows.forEach(x=>evaluate(x.fen).then(v=>{x.sf=v;table()}));
   next(id);
@@ -333,7 +334,7 @@ function attempt(from,to){
   if(!adding&&!tree[key(fen)].has(u)){grade(key(fen),false);sound("Error");mark=[to,"✘","#d93636"];say(m.san+" is not the study move","#e5605a");return}
   arrows=[];busy=true;move(u);
   if(adding){cand={fen,u,san:m.san};mark=[to,"✚","#f0a030"];$("add").hidden=false;say(m.san+": add to study?","#f0a030")}
-  else{mark=[to,"✔","#629924"];say(`${m.san} is correct! ${grade(key(fen),true)}`,"#7fbf3f");next(run)}
+  else{mark=[to,"✔","#629924"];grade(key(fen),true);say(`${m.san} is correct!`,"#7fbf3f");next(run)}
 }
 const board=$("board");
 function point(e){const b=board.getBoundingClientRect();return [(e.clientX-b.left)/b.width*800,(e.clientY-b.top)/b.height*800]}
@@ -376,13 +377,13 @@ $("yes").onclick=async()=>{
       node=k;
     }
     await api(`https://lichess.org/api/study/${ch.id[1]}/${ch.id[2]}/moves`,{method:"POST",body:new URLSearchParams({pgn:pgn()})});
-    for(const [f,x] of line){(tree[key(f)]??=new Set()).add(x);const c=new Chess(f);c.move({from:x.slice(0,2),to:x.slice(2,4),promotion:x[4]});(links[key(f)]??=new Set()).add(key(c.fen()));}
+    for(const [f,x] of line)(tree[key(f)]??=new Set()).add(x);
     say(`✔ ${san} added to “${ch.name}”`,"#7fbf3f");setTimeout(()=>id==run&&restart(),2000);
   }catch(e){say("Not saved: "+e.message,"#e5605a");$("add").hidden=false}
 };
 $("sol").onclick=()=>{const s=tree[key(game.fen())];if(s&&game.turn()==me){if(!busy)grade(key(game.fen()),false);arrows=[...s].map(u=>[u,"✓","#7b4fc9"]);draw()}};
 $("new").onclick=restart;
-$("reset").onclick=()=>{if(confirm("Delete all learning data?")){cards={};localStorage.removeItem("cards");restart()}};
+$("reset").onclick=()=>{if(confirm("Delete all learning data?")){queued={};save();restart()}};
 $("side").onclick=()=>{me=me=="b"?"w":"b";localStorage.setItem("side",me);load()};
 $("cfg").onclick=()=>$("set").hidden=!$("set").hidden;
 $("ana").onclick=()=>window.open("https://lichess.org/analysis/standard/"+game.fen().replaceAll(" ","_")+"?color="+sideName());
