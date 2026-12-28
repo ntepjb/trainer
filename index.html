@@ -93,12 +93,40 @@ async function loadCC(){
 }
 // ---------- Statistiken ----------
 const fix=(c,u)=>{const p=c.get(u.slice(0,2));return p?.type=="k"&&u[0]=="e"&&"ah".includes(u[2])?u.slice(0,2)+(u[2]=="h"?"g":"c")+u[3]:u};
-async function explorer(kind,fen,extra){
-  const text=await (await api(`${EX}${kind}?fen=${encodeURIComponent(fen)}&${extra}`)).text();
-  return JSON.parse(text.trim().split("\n").pop());
+// Explorer-Anfragen nacheinander (sonst 429); kleinere Zahl = wichtiger
+const jobs=[], cache=new Map(); let working=false, userName;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function pump(){
+  if(working) return; working=true;
+  while(jobs.length){
+    const j=jobs.shift();
+    try{
+      let r;
+      for(let tries=0;;tries++){
+        try{r=await api(j.url);break}
+        catch(e){
+          if(!e.message.includes("429")||tries>1) throw e;
+          say("Lichess-Limit erreicht, warte 1 Minute …","#f0a030"); await wait(61000);
+          say(game.turn()=="b"?"Du bist am Zug":"Weiter …");
+        }
+      }
+      j.res(JSON.parse((await r.text()).trim().split("\n").pop()));
+    }catch(e){j.rej(e)}
+    await wait(250);
+  }
+  working=false;
+}
+function explorer(kind,fen,extra){
+  const url=`${EX}${kind}?fen=${encodeURIComponent(fen)}&${extra}`;
+  if(!cache.has(url)){
+    const prio={lichess:0,player:1,masters:2}[kind];
+    const result=new Promise((res,rej)=>{jobs.push({url,prio,res,rej});jobs.sort((a,b)=>a.prio-b.prio)});
+    cache.set(url,result); result.catch(()=>cache.delete(url)); pump();
+  }
+  return cache.get(url);
 }
 async function mine(fen){
-  const user=(await (await api("https://lichess.org/api/account")).json()).username;
+  const user=userName??=(await (await api("https://lichess.org/api/account")).json()).username;
   const d=new Date(); const since=`${d.getFullYear()-1}-${String(d.getMonth()+1).padStart(2,"0")}`;
   const data=await explorer("player",fen,`player=${user}&color=black&modes=rated&moves=100&since=${since}`);
   await ccReady;
