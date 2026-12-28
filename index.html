@@ -31,7 +31,7 @@ const pieces={}, sounds={}, audio=new AudioContext();
 const say=(t,c="#e8e8e8")=>{$("msg").textContent=t;$("msg").style.color=c};
 
 async function api(url,opt={}){
-  const t=$("token").value.trim(); if(t&&url.includes("lichess")) opt.headers={Authorization:"Bearer "+t};
+  const t=$("token").value.trim(); if(t&&url.includes("lichess")) opt.headers={...opt.headers,Authorization:"Bearer "+t};
   const r=await fetch(url,opt); if(!r.ok) throw Error("Error "+r.status); return r;
 }
 // ---------- PGN mit Varianten ----------
@@ -85,7 +85,7 @@ async function loadCC(){
         if(g.rules!="chess"||!g.rated||g.black.username.toLowerCase()!=user||!g.pgn) continue;
         const out=g.black.result=="win"?0:g.white.result=="win"?2:1, c=new Chess();
         const sans=g.pgn.replace(/^\[.*\]$/gm,"").replace(/\{[^}]*\}|\d+\.+|1-0|0-1|1\/2-1\/2/g,"").trim().split(/\s+/).slice(0,30);
-        const date=new Date(g.end_time*1000).toISOString().slice(0,10);
+        const date=new Date(g.end_time*1000).toISOString();
         const info={white:{name:g.white.username,rating:g.white.rating},black:{name:g.black.username,rating:g.black.rating},
           winner:out==0?"black":out==2?"white":null,year:date.slice(0,4),date};
         const remember=ply=>{const list=ccGames[key(c.fen())]??=[];list.push({...info,url:g.url+"?move="+ply});
@@ -135,6 +135,15 @@ async function playerData(fen){
   const d=new Date(), since=`${d.getFullYear()-1}-${String(d.getMonth()+1).padStart(2,"0")}`;
   return explorer("player",fen,`player=${userName}&color=black&modes=rated&moves=100&recentGames=8&since=${since}`);
 }
+// genaues Datum der Lichess-Partien (der Explorer nennt nur den Monat)
+const dates={};
+async function addDates(games){
+  const missing=games.filter(g=>!dates[g.id]).map(g=>g.id);
+  if(missing.length) try{
+    const r=await api("https://lichess.org/api/games/export/_ids?moves=false",{method:"POST",body:missing.join(","),headers:{Accept:"application/x-ndjson"}});
+    for(const line of (await r.text()).trim().split("\n")){const g=JSON.parse(line);dates[g.id]=new Date(g.createdAt).toISOString()}
+  }catch{}
+}
 function gameList(box,title,games){
   box.textContent=""; const head=document.createElement("p"); head.innerHTML="<b></b>"; head.firstChild.textContent=title; box.append(head);
   for(const x of games){const a=document.createElement("a");a.href=x.url;a.target="_blank";
@@ -146,7 +155,9 @@ async function recent(){
   try{
     const data=await playerData(fen); await ccReady;
     if(fen!=game.fen()) return;
-    const li=(data.recentGames||[]).map(x=>({...x,date:x.month||String(x.year),url:`https://lichess.org/${x.id}/black#${ply}`}));
+    const games=data.recentGames||[]; await addDates(games);
+    if(fen!=game.fen()) return;
+    const li=games.map(x=>({...x,date:dates[x.id]||x.month||String(x.year),url:`https://lichess.org/${x.id}/black#${ply}`}));
     gameList(box,"My last games",[...li,...(ccGames[key(fen)]||[])].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5));
   }catch(e){if(fen==game.fen()) box.textContent=e.message}
 }
