@@ -309,15 +309,18 @@ async function white(id){
   if(!sum) return say("No moves – tap New");
   const after=u=>{const c=new Chess(fen);c.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});return key(c.fen())};
   const urg={}; for(const u of study) urg[u]=urgency(after(u));
-  w=w.map((x,j)=>x*(1+BOOST*(urg[list[j]]||0))); sum=w.reduce((a,b)=>a+b,0);
+  // Dringlichkeit verteilt nur innerhalb der Studienzüge um; ihr Gesamtanteil bleibt
+  const boost=w.map((x,j)=>x*(1+BOOST*(urg[list[j]]||0)));
+  const inStudy=a=>a.reduce((t,x,j)=>study.has(list[j])?t+x:t,0), scale=inStudy(w)/(inStudy(boost)||1);
+  w=w.map((x,j)=>study.has(list[j])?boost[j]*scale:x);
   const chance=Object.fromEntries(list.map((u,j)=>[u,w[j]/sum]));
   let r=Math.random()*sum, i=0; while((r-=w[i])>=0) i++;
   const played=list[i], top=[played,...Object.keys(n).filter(u=>u!=played).sort((a,b)=>n[b]-n[a]).slice(0,3)];
   own={}; const rows=top.map(u=>{const c=new Chess(fen),m=c.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});return{u,san:m.san,fen:c.fen(),sf:"…"}});
   arrows=rows.map(x=>[x.u,pct(n[x.u]||0,total)]);
-  const table=()=>{if(id!=run||arrowsFen!=fen) return; $("tab").innerHTML="<tr><th>Move<th>DB<th>SF<th>Urg<th>Pick<th>W<th>D<th>L<th>Li<th>cc"+rows.map(x=>`<tr><td>${x.san}<td>${pct(n[x.u]||0,total)}<td>${x.sf}<td>${x.u in urg?`<b style="color:hsl(${110-110*urg[x.u]},70%,55%)">${Math.round(100*urg[x.u])}</b>`:"–"}<td>${pct(chance[x.u]||0,1)}${cells(own[x.u])}`).join("")};
+  const table=()=>{if(id!=run||arrowsFen!=fen) return; $("tab").innerHTML="<tr><th>Move<th>DB<th>Urg<th>Pick<th>SF<th>W<th>D<th>L<th>Li<th>cc"+rows.map(x=>`<tr><td>${x.san}<td>${pct(n[x.u]||0,total)}<td>${x.u in urg?`<b style="color:hsl(${110-110*urg[x.u]},70%,55%)">${Math.round(100*urg[x.u])}</b>`:"–"}<td>${pct(chance[x.u]||0,1)}<td>${x.sf}${cells(own[x.u])}`).join("")};
   arrowsFen=fen; table(); move(played);
-  $("hint").textContent=`Urg 0–100: how due the study positions behind a move are. Pick = chance to be played = DB games × (1 + ${BOOST} × Urg/100).`;
+  $("hint").textContent=`Urg 0–100: how due the study positions behind a move are. Pick = chance to be played. Urg only shifts weight between study moves; moves outside the study keep their DB share.`;
   mine(fen).then(s=>{if(id==run&&arrowsFen==fen){own=s;table();draw()}}).catch(e=>say(e.message,"#e5605a"));
   rows.forEach(x=>evaluate(x.fen).then(v=>{x.sf=v;table()}));
   next(id);
