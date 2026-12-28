@@ -10,6 +10,10 @@ input{width:100%;box-sizing:border-box;margin:3px 0}
 table{width:100%;border-collapse:collapse;margin-top:8px}td,th{padding:5px 2px;text-align:right;border-bottom:1px solid #333}
 td:first-child,th:first-child{text-align:left}#msg{font-weight:bold;text-align:center;padding:8px}
 a{color:#e8e8e8;display:block;padding:6px 0}[hidden]{display:none}
+html{overflow-y:scroll}
+svg{user-select:none;-webkit-user-select:none;cursor:grab}image{pointer-events:none}
+#open{height:20px;line-height:20px;margin:6px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#msg{min-height:20px}
 </style></head><body>
 <div><button id="new">Neu</button> <button id="sol">Lösung</button> <button id="ana">Lichess ↗</button> <button id="cfg">⚙</button></div>
 <div id="set" hidden><input id="url" placeholder="Studien-Link"><input id="token" type="password" placeholder="Lichess API-Token"><input id="cc" placeholder="chess.com-Name (optional)"><button id="load">Speichern & laden</button></div>
@@ -21,7 +25,7 @@ import {Chess} from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
 const $=id=>document.getElementById(id), EX="https://explorer.lichess.org/", RAW="https://raw.githubusercontent.com/lichess-org/lila/master/public/";
 const key=f=>f.split(" ").slice(0,4).join(" "), uci=m=>m.from+m.to+(m.promotion||""), pct=(a,b)=>b?Math.round(100*a/b)+"%":"–";
 for(const f of ["url","token","cc"]) $(f).value=localStorage.getItem(f)||"";
-let game=new Chess(), tree={}, starts=[], run=0, busy=true, sel=null, cand=null, adding=false, arrows=[], mark=null, own={}, cc={}, ccReady=Promise.resolve();
+let drag=null, game=new Chess(), tree={}, starts=[], run=0, busy=true, sel=null, cand=null, adding=false, arrows=[], mark=null, own={}, cc={}, ccReady=Promise.resolve();
 const pieces={}, sounds={}, audio=new AudioContext();
 const say=(t,c="#e8e8e8")=>{$("msg").textContent=t;$("msg").style.color=c};
 
@@ -132,17 +136,23 @@ async function masters(){
 // ---------- Brett ----------
 const xy=s=>[(104-s.charCodeAt(0))*100,(s[1]-1)*100];
 function draw(){
+  if(drag) return;
   let h="";
   for(let r=0;r<8;r++) for(let f=0;f<8;f++){
     const s="hgfedcba"[f]+(r+1), last=game.history({verbose:true}).at(-1);
     const c=sel==s?"#829769":last&&(last.from==s||last.to==s)?((f+r)%2?"#92b166":"#c3d887"):(f+r)%2?"#8ca2ad":"#dee3e6";
     h+=`<rect data-s="${s}" x="${f*100}" y="${r*100}" width="100" height="100" fill="${c}"/>`;
-    const p=game.get(s); if(p) h+=`<image href="${pieces[p.color+p.type.toUpperCase()]}" x="${f*100}" y="${r*100}" width="100" height="100"/>`;
+    const p=game.get(s); if(p) h+=`<image data-p="${s}" href="${pieces[p.color+p.type.toUpperCase()]}" x="${f*100}" y="${r*100}" width="100" height="100"/>`;
   }
   for(const [u,label,col] of arrows){
-    const [a,b]=xy(u),[c,d]=xy(u.slice(2)), x=a+50+.82*(c-a), y=b+50+.82*(d-b);
-    h+=`<g opacity=".8"><line x1="${a+50}" y1="${b+50}" x2="${c+50}" y2="${d+50}" stroke="${col||color(u)}" stroke-width="16" stroke-linecap="round"/><circle cx="${x}" cy="${y}" r="27" fill="${col||color(u)}"/><text x="${x}" y="${y+8}" fill="#fff" font-size="23" text-anchor="middle">${label}</text></g>`;
+    const [a,b]=xy(u),[c,d]=xy(u.slice(2)), len=Math.hypot(c-a,d-b), ux=(c-a)/len, uy=(d-b)/len, fill=col||color(u);
+    // Punkt: "along" entlang des Pfeils, "side" quer dazu
+    const pt=(along,side)=>`${a+50+ux*along-uy*side},${b+50+uy*along+ux*side}`, neck=len-25;
+    const x=a+50+ux*len*.62, y=b+50+uy*len*.62;
+    h+=`<polygon opacity=".82" fill="${fill}" points="${[pt(25,9),pt(neck,9),pt(neck,27),pt(len+20,0),pt(neck,-27),pt(neck,-9),pt(25,-9)].join(" ")}"/>`
+      +`<circle cx="${x}" cy="${y}" r="24" fill="${fill}" stroke="#fff" stroke-width="2"/><text x="${x}" y="${y+7}" fill="#fff" font-size="21" text-anchor="middle">${label}</text>`;
   }
+  if(sel) for(const m of game.moves({square:sel,verbose:true})){const [x,y]=xy(m.to);h+=`<circle cx="${x+50}" cy="${y+50}" r="14" fill="#14551e" opacity=".5"/>`}
   if(mark){const [x,y]=xy(mark[0]);h+=`<circle cx="${x+22}" cy="${y+22}" r="22" fill="${mark[2]}"/><text x="${x+22}" y="${y+31}" fill="#fff" font-size="28" text-anchor="middle">${mark[1]}</text>`}
   if(adding) h+=`<rect x="5" y="5" width="790" height="790" fill="none" stroke="#f0a030" stroke-width="10"/>`;
   $("board").innerHTML=h;
@@ -152,7 +162,7 @@ function move(u){const m=game.move({from:u.slice(0,2),to:u.slice(2,4),promotion:
 // ---------- Ablauf ----------
 function restart(){
   if(!starts.length) return; run++; game=new Chess(starts[Math.random()*starts.length|0]);
-  arrows=[];mark=sel=cand=null;adding=false;own={};$("add").hidden=true;$("tab").innerHTML=$("own").innerHTML="";
+  arrows=[];mark=sel=cand=drag=null;adding=false;own={};$("add").hidden=true;$("tab").innerHTML=$("own").innerHTML="";
   masters();draw();next(run);
 }
 function next(id){
@@ -197,14 +207,28 @@ function attempt(from,to){
   if(adding){cand={fen,u,san:m.san};mark=[to,"✚","#f0a030"];$("add").hidden=false;say(m.san+" zur Studie hinzufügen?","#f0a030")}
   else{mark=[to,"✔","#629924"];say(m.san+" ist richtig!","#7fbf3f");next(run)}
 }
-$("board").onpointerdown=e=>{
-  audio.resume(); const s=e.target.closest("svg")&&square(e); if(busy||!s) return;
-  if(game.get(s)?.color=="b"){sel=s;mark=null;draw()} else if(sel){const f=sel;sel=null;attempt(f,s);draw()}
-};
-$("board").onpointerup=e=>{const s=square(e);if(sel&&s&&s!=sel&&!busy){const f=sel;sel=null;attempt(f,s);draw()}};
-function square(e){const b=$("board").getBoundingClientRect(),f=Math.floor((e.clientX-b.left)/b.width*8),r=Math.floor((e.clientY-b.top)/b.height*8);
+const board=$("board");
+function point(e){const b=board.getBoundingClientRect();return [(e.clientX-b.left)/b.width*800,(e.clientY-b.top)/b.height*800]}
+function square(e){const [x,y]=point(e),f=Math.floor(x/100),r=Math.floor(y/100);
   return f>=0&&f<8&&r>=0&&r<8?"hgfedcba"[f]+(r+1):null}
-$("board").addEventListener("pointerdown",e=>$("board").releasePointerCapture(e.pointerId));
+function follow(e){
+  const img=board.querySelector(`image[data-p="${drag}"]`), [x,y]=point(e);
+  img.setAttribute("x",x-50);img.setAttribute("y",y-50);
+  if(board.lastChild!=img) board.append(img);
+}
+board.onpointerdown=e=>{
+  e.preventDefault(); audio.resume(); const s=square(e); if(e.button||busy||!s) return;
+  if(game.get(s)?.color=="b"){sel=s;mark=null;draw();drag=s;board.setPointerCapture(e.pointerId);follow(e)}
+  else if(sel){const f=sel;sel=null;attempt(f,s);draw()}
+};
+board.onpointermove=e=>{if(drag) follow(e)};
+board.onpointerup=e=>{
+  if(!drag) return; drag=null; const s=square(e);
+  if(s&&s!=sel){const f=sel;sel=null;attempt(f,s)}
+  draw();
+};
+board.onpointercancel=()=>{drag=null;draw()};
+board.ondragstart=e=>e.preventDefault();
 $("no").onclick=()=>{game.undo();cand=mark=null;$("add").hidden=true;$("own").innerHTML="";masters();next(run)};
 $("yes").onclick=async()=>{
   const {fen,u,san}=cand, id=run; $("add").hidden=true; say("Speichere …","#f0a030");
