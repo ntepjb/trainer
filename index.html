@@ -263,9 +263,9 @@ $("load").onclick=()=>{audio.resume();load()};
     pieces[c+p]=URL.createObjectURL(new Blob([await (await fetch(RAW+`piece/cburnett/${c+p}.svg`)).text()],{type:"image/svg+xml"}));
   draw();
   // selbst erzeugte Holzklicks, keine fremden Tondateien
-  for(const [n,freq,len,noise] of [["Move",520,.09,.65],["Capture",380,.13,.8],["Error",220,.25,0]]){
+  for(const [n,freq,len,noise] of [["Move",300,.1,.6],["Capture",220,.15,.75],["Error",140,.25,0]]){
     const rate=audio.sampleRate, buf=audio.createBuffer(1,rate*len|0,rate), d=buf.getChannelData(0); let smooth=0;
-    for(let i=0;i<d.length;i++){const t=i/rate; smooth+=.75*(Math.random()*2-1-smooth);
+    for(let i=0;i<d.length;i++){const t=i/rate; smooth+=.48*(Math.random()*2-1-smooth);
       d[i]=Math.max(-1,Math.min(1,1.1*(noise*smooth*Math.exp(-t*180)+(1-noise)*Math.sin(2*Math.PI*freq*t)*Math.exp(-t*45))));}
     sounds[n]=buf;
   }
