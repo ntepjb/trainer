@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="de"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#161512"><title>Studien-Trainer</title>
+<meta name="theme-color" content="#161512"><title>Study Trainer</title>
 <style>
 body{margin:0 auto;max-width:520px;padding:8px;background:#161512;color:#e8e8e8;font:14px system-ui}
 svg{width:100%;touch-action:none;display:block}
@@ -15,24 +15,24 @@ svg{user-select:none;-webkit-user-select:none;cursor:grab}image{pointer-events:n
 #open{height:20px;line-height:20px;margin:6px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #msg{min-height:20px}
 </style></head><body>
-<div><button id="new">Neu</button> <button id="sol">Lösung</button> <button id="ana">Lichess ↗</button> <button id="cfg">⚙</button></div>
-<div id="set" hidden><input id="url" placeholder="Studien-Link"><input id="token" type="password" placeholder="Lichess API-Token"><input id="cc" placeholder="chess.com-Name (optional)"><button id="load">Speichern & laden</button></div>
+<div><button id="new">New</button> <button id="sol">Solution</button> <button id="ana">Lichess ↗</button> <button id="cfg">⚙</button></div>
+<div id="set" hidden><input id="url" placeholder="Study link"><input id="token" type="password" placeholder="Lichess API-Token"><input id="cc" placeholder="chess.com username (optional)"><button id="load">Save & load</button></div>
 <p id="open"></p><svg id="board" viewBox="0 0 800 800"></svg><div id="msg"></div>
-<div id="add" hidden><button id="yes">✚ Zur Studie hinzufügen</button> <button id="no">Anderer Zug</button></div>
-<table id="tab"></table><table id="own"></table><div id="masters"></div>
-<p style="font-size:11px;color:#888">Figuren: Colin M.L. Burnett (GPLv2+) · chess.js (BSD-2) · stockfish.js (GPLv3) · Daten: Lichess, Chess.com · kein offizielles Angebot dieser Seiten</p>
+<div id="add" hidden><button id="yes">✚ Add to study</button> <button id="no">Different move</button></div>
+<table id="tab"></table><div id="recent"></div><div id="masters"></div>
+<p style="font-size:11px;color:#888">Pieces: Colin M.L. Burnett (GPLv2+) · chess.js (BSD-2) · stockfish.js (GPLv3) · Data: Lichess, Chess.com · not affiliated with these sites</p>
 <script type="module">
 import {Chess} from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
 const $=id=>document.getElementById(id), EX="https://explorer.lichess.org/", RAW="https://raw.githubusercontent.com/lichess-org/lila/master/public/";
 const key=f=>f.split(" ").slice(0,4).join(" "), uci=m=>m.from+m.to+(m.promotion||""), pct=(a,b)=>b?Math.round(100*a/b)+"%":"–";
 for(const f of ["url","token","cc"]) $(f).value=localStorage.getItem(f)||"";
-let drag=null, game=new Chess(), tree={}, starts=[], run=0, busy=true, sel=null, cand=null, adding=false, arrows=[], mark=null, own={}, cc={}, ccReady=Promise.resolve();
+let drag=null, game=new Chess(), tree={}, starts=[], run=0, busy=true, sel=null, cand=null, adding=false, arrows=[], mark=null, own={}, cc={}, ccGames={}, ccReady=Promise.resolve();
 const pieces={}, sounds={}, audio=new AudioContext();
 const say=(t,c="#e8e8e8")=>{$("msg").textContent=t;$("msg").style.color=c};
 
 async function api(url,opt={}){
   const t=$("token").value.trim(); if(t&&url.includes("lichess")) opt.headers={Authorization:"Bearer "+t};
-  const r=await fetch(url,opt); if(!r.ok) throw Error("Fehler "+r.status); return r;
+  const r=await fetch(url,opt); if(!r.ok) throw Error("Error "+r.status); return r;
 }
 // ---------- PGN mit Varianten ----------
 function parse(text){
@@ -59,12 +59,12 @@ function write(n){ if(!n.kids.length) return ""; const [m,...alt]=n.kids;
   return mv(n,m)+alt.map(a=>"( "+mv(n,a)+write(a)+") ").join("")+write(m); }
 function find(n,k){ if(key(n.fen)==k) return n; for(const c of n.kids){const f=find(c,k);if(f) return f;} }
 async function download(){
-  const m=$("url").value.match(/study\/(\w{8})(\/\w{8})?/); if(!m) throw Error("Ungültiger Studien-Link");
+  const m=$("url").value.match(/study\/(\w{8})(\/\w{8})?/); if(!m) throw Error("Invalid study link");
   return parse((await (await api(`https://lichess.org/api/study/${m[1]}${m[2]||""}.pgn`)).text()).replace(/\r/g,""));
 }
 async function load(){
   for(const f of ["url","token","cc"]) localStorage.setItem(f,$(f).value.trim());
-  say("Lade Studie …");
+  say("Loading study …");
   try{
     tree={};starts=[];
     const walk=n=>n.kids.forEach(c=>{(tree[key(n.fen)]??=new Set()).add(c.uci);walk(c)});
@@ -74,7 +74,7 @@ async function load(){
 }
 // ---------- chess.com ----------
 async function loadCC(){
-  const user=$("cc").value.trim().toLowerCase(); cc={}; if(!user) return;
+  const user=$("cc").value.trim().toLowerCase(); cc={}; ccGames={}; if(!user) return;
   const now=new Date();
   for(let i=12;i>=0;i--){
     const d=new Date(now.getFullYear(),now.getMonth()-i,1);
@@ -85,7 +85,12 @@ async function loadCC(){
         if(g.rules!="chess"||!g.rated||g.black.username.toLowerCase()!=user||!g.pgn) continue;
         const out=g.black.result=="win"?0:g.white.result=="win"?2:1, c=new Chess();
         const sans=g.pgn.replace(/^\[.*\]$/gm,"").replace(/\{[^}]*\}|\d+\.+|1-0|0-1|1\/2-1\/2/g,"").trim().split(/\s+/).slice(0,30);
-        try{for(const s of sans){const k=key(c.fen()),u=uci(c.move(s));((cc[k]??={})[u]??=[0,0,0])[out]++;}}catch{}
+        const date=new Date(g.end_time*1000).toISOString().slice(0,10);
+        const info={white:{name:g.white.username,rating:g.white.rating},black:{name:g.black.username,rating:g.black.rating},
+          winner:out==0?"black":out==2?"white":null,year:date.slice(0,4),date};
+        const remember=ply=>{const list=ccGames[key(c.fen())]??=[];list.push({...info,url:g.url+"?move="+ply});
+          list.sort((a,b)=>b.date.localeCompare(a.date));list.length=Math.min(list.length,5)};
+        try{let ply=0;for(const s of sans){remember(ply);const k=key(c.fen()),u=uci(c.move(s));((cc[k]??={})[u]??=[0,0,0])[out]++;ply++;}remember(ply)}catch{}
         if(++n%20==0) await new Promise(r=>setTimeout(r));
       }
     }catch{}
@@ -106,8 +111,8 @@ async function pump(){
         try{r=await api(j.url);break}
         catch(e){
           if(!e.message.includes("429")||tries>1) throw e;
-          say("Lichess-Limit erreicht, warte 1 Minute …","#f0a030"); await wait(61000);
-          say(game.turn()=="b"?"Du bist am Zug":"Weiter …");
+          say("Lichess rate limit, waiting 1 minute …","#f0a030"); await wait(61000);
+          say(game.turn()=="b"?"Your move":"Continuing …");
         }
       }
       j.res(JSON.parse((await r.text()).trim().split("\n").pop()));
@@ -125,10 +130,28 @@ function explorer(kind,fen,extra){
   }
   return cache.get(url);
 }
+async function playerData(fen){
+  userName??=(await (await api("https://lichess.org/api/account")).json()).username;
+  const d=new Date(), since=`${d.getFullYear()-1}-${String(d.getMonth()+1).padStart(2,"0")}`;
+  return explorer("player",fen,`player=${userName}&color=black&modes=rated&moves=100&recentGames=8&since=${since}`);
+}
+function gameList(box,title,games){
+  box.textContent=""; const head=document.createElement("p"); head.innerHTML="<b></b>"; head.firstChild.textContent=title; box.append(head);
+  for(const x of games){const a=document.createElement("a");a.href=x.url;a.target="_blank";
+    a.textContent=`${x.white.name} (${x.white.rating}) – ${x.black.name} (${x.black.rating}) ${x.winner=="white"?"1–0":x.winner=="black"?"0–1":"½–½"} ${x.year}`;box.append(a)}
+  if(!games.length) box.append("No games reached this position.");
+}
+async function recent(){
+  const fen=game.fen(), box=$("recent"), p=fen.split(" "), ply=(p[5]-1)*2+(p[1]=="b"); box.textContent="Loading my games …";
+  try{
+    const data=await playerData(fen); await ccReady;
+    if(fen!=game.fen()) return;
+    const li=(data.recentGames||[]).map(x=>({...x,date:x.month||String(x.year),url:`https://lichess.org/${x.id}/black#${ply}`}));
+    gameList(box,"My last games",[...li,...(ccGames[key(fen)]||[])].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5));
+  }catch(e){if(fen==game.fen()) box.textContent=e.message}
+}
 async function mine(fen){
-  const user=userName??=(await (await api("https://lichess.org/api/account")).json()).username;
-  const d=new Date(); const since=`${d.getFullYear()-1}-${String(d.getMonth()+1).padStart(2,"0")}`;
-  const data=await explorer("player",fen,`player=${user}&color=black&modes=rated&moves=100&since=${since}`);
+    const data=await playerData(fen);
   await ccReady;
   const c=new Chess(fen), li={}, out={}, other=cc[key(fen)]||{};
   for(const m of data.moves) li[fix(c,m.uci)]=[m.black,m.draws,m.white];
@@ -157,9 +180,7 @@ async function masters(){
     const g=(await explorer("masters",fen,"moves=0&topGames=15")).topGames;
     if(fen!=game.fen()) return;
     g.sort((a,b)=>b.white.rating+b.black.rating-a.white.rating-a.black.rating);
-    box.innerHTML="<p><b>Meisterpartien · höchste Elo</b>";
-    for(const x of g.slice(0,5)){const a=document.createElement("a");a.href="https://lichess.org/"+x.id;a.target="_blank";
-      a.textContent=`${x.white.name} (${x.white.rating}) – ${x.black.name} (${x.black.rating}) ${x.winner=="white"?"1–0":x.winner?"0–1":"½–½"} ${x.year}`;box.append(a)}
+    gameList(box,"Master games · highest Elo",g.slice(0,5).map(x=>({...x,url:"https://lichess.org/"+x.id})));
   }catch(e){box.textContent=e.message}
 }
 // ---------- Brett ----------
@@ -187,18 +208,18 @@ function draw(){
   $("board").innerHTML=h;
 }
 function sound(n){const s=audio.createBufferSource();if(!sounds[n])return;s.buffer=sounds[n];s.connect(audio.destination);s.start()}
-function move(u){const m=game.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});sound(m.captured?"Capture":"Move");masters();return m}
+function move(u){const m=game.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});sound(m.captured?"Capture":"Move");masters();recent();return m}
 // ---------- Ablauf ----------
 function restart(){
   if(!starts.length) return; run++; game=new Chess(starts[Math.random()*starts.length|0]);
-  arrows=[];mark=sel=cand=drag=null;adding=false;own={};$("add").hidden=true;$("tab").innerHTML=$("own").innerHTML="";
-  masters();draw();next(run);
+  arrows=[];mark=sel=cand=drag=null;adding=false;own={};$("add").hidden=true;$("tab").innerHTML="";
+  masters();recent();draw();next(run);
 }
 function next(id){
   if(id!=run) return;
-  if(game.isGameOver()) return say("Partie beendet");
+  if(game.isGameOver()) return say("Game over");
   if(game.turn()=="w"){busy=true;setTimeout(()=>white(id),600);return}
-  busy=false; adding=!tree[key(game.fen())]; say(adding?"✚ NEU: Dein Zug wird zur Studie hinzugefügt":"Du bist am Zug",adding?"#f0a030":undefined);draw();
+  busy=false; adding=!tree[key(game.fen())]; say(adding?"✚ NEW: your move will be added to the study":"Your move",adding?"#f0a030":undefined);draw();
 }
 async function white(id){
   if(id!=run) return;
@@ -211,30 +232,26 @@ async function white(id){
   if(data?.opening) $("open").textContent=data.opening.eco+" "+data.opening.name;
   let list=[...new Set([...study,...Object.keys(n)])], w=list.map(u=>n[u]||0), sum=w.reduce((a,b)=>a+b,0);
   if(!sum){list=[...study];w=list.map(()=>1);sum=list.length}
-  if(!sum) return say("Keine Züge – tippe auf Neu");
+  if(!sum) return say("No moves – tap New");
   let r=Math.random()*sum, i=0; while((r-=w[i])>=0) i++;
   const played=list[i], top=[played,...Object.keys(n).filter(u=>u!=played).sort((a,b)=>n[b]-n[a]).slice(0,3)];
   own={}; const rows=top.map(u=>{const c=new Chess(fen),m=c.move({from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]});return{u,san:m.san,fen:c.fen(),sf:"…"}});
   arrows=rows.map(x=>[x.u,pct(n[x.u]||0,total)]);
-  const table=()=>{if(id!=run||arrowsFen!=fen) return; $("tab").innerHTML="<tr><th>Zug<th>DB<th>SF<th>G<th>U<th>V<th>Li<th>cc"+rows.map(x=>`<tr><td>${x.san}<td>${pct(n[x.u]||0,total)}<td>${x.sf}${cells(own[x.u])}`).join("")};
+  const table=()=>{if(id!=run||arrowsFen!=fen) return; $("tab").innerHTML="<tr><th>Move<th>DB<th>SF<th>W<th>D<th>L<th>Li<th>cc"+rows.map(x=>`<tr><td>${x.san}<td>${pct(n[x.u]||0,total)}<td>${x.sf}${cells(own[x.u])}`).join("")};
   arrowsFen=fen; table(); move(played);
   mine(fen).then(s=>{if(id==run&&arrowsFen==fen){own=s;table();draw()}}).catch(e=>say(e.message,"#e5605a"));
   rows.forEach(x=>evaluate(x.fen).then(v=>{x.sf=v;table()}));
   next(id);
 }
 let arrowsFen="";
-async function showOwn(fen,u,san){
-  const id=run;
-  try{const s=await mine(fen); if(id==run) $("own").innerHTML=`<tr><th>Dein Zug<th>G<th>U<th>V<th>Li<th>cc<tr><td>${san}${cells(s[u])}`}catch(e){$("own").textContent=e.message}
-}
 function attempt(from,to){
   const m=game.moves({verbose:true}).find(m=>m.from==from&&m.to==to&&(!m.promotion||m.promotion=="q"||tree[key(game.fen())]?.has(uci(m))));
   if(!m) return;
   const u=uci(m), fen=game.fen();
-  if(!adding&&!tree[key(fen)].has(u)){sound("Error");mark=[to,"✘","#d93636"];say(m.san+" ist nicht der Studienzug","#e5605a");return}
-  arrows=[];busy=true;move(u);showOwn(fen,u,m.san);
-  if(adding){cand={fen,u,san:m.san};mark=[to,"✚","#f0a030"];$("add").hidden=false;say(m.san+" zur Studie hinzufügen?","#f0a030")}
-  else{mark=[to,"✔","#629924"];say(m.san+" ist richtig!","#7fbf3f");next(run)}
+  if(!adding&&!tree[key(fen)].has(u)){sound("Error");mark=[to,"✘","#d93636"];say(m.san+" is not the study move","#e5605a");return}
+  arrows=[];busy=true;move(u);
+  if(adding){cand={fen,u,san:m.san};mark=[to,"✚","#f0a030"];$("add").hidden=false;say(m.san+": add to study?","#f0a030")}
+  else{mark=[to,"✔","#629924"];say(m.san+" is correct!","#7fbf3f");next(run)}
 }
 const board=$("board");
 function point(e){const b=board.getBoundingClientRect();return [(e.clientX-b.left)/b.width*800,(e.clientY-b.top)/b.height*800]}
@@ -258,9 +275,9 @@ board.onpointerup=e=>{
 };
 board.onpointercancel=()=>{drag=null;draw()};
 board.ondragstart=e=>e.preventDefault();
-$("no").onclick=()=>{game.undo();cand=mark=null;$("add").hidden=true;$("own").innerHTML="";masters();next(run)};
+$("no").onclick=()=>{game.undo();cand=mark=null;$("add").hidden=true;masters();recent();next(run)};
 $("yes").onclick=async()=>{
-  const {fen,u,san}=cand, id=run; $("add").hidden=true; say("Speichere …","#f0a030");
+  const {fen,u,san}=cand, id=run; $("add").hidden=true; say("Saving …","#f0a030");
   try{
     const chapters=await download(), before=new Chess(fen); let ch,node,line=[[fen,u,san]];
     const search=k=>chapters.find(c=>node=find(c.root,k));
@@ -268,7 +285,7 @@ $("yes").onclick=async()=>{
     if(!ch){const c=new Chess(game.fen());c.undo();
       const hist=game.history({verbose:true}), w=hist.at(-2);
       if(w){line.unshift([w.before,uci(w),w.san]);ch=search(key(w.before))}}
-    if(!ch||ch.bad||!ch.id) throw Error("Kapitel nicht sicher änderbar");
+    if(!ch||ch.bad||!ch.id) throw Error("Chapter cannot be changed safely");
     const pgn=()=>ch.head.join("\n")+"\n\n"+write(ch.root)+"*";
     localStorage.setItem("backup_"+ch.id[2]+"_"+Date.now(),pgn());
     for(const [f,x,s] of line){
@@ -278,8 +295,8 @@ $("yes").onclick=async()=>{
     }
     await api(`https://lichess.org/api/study/${ch.id[1]}/${ch.id[2]}/moves`,{method:"POST",body:new URLSearchParams({pgn:pgn()})});
     for(const [f,x] of line)(tree[key(f)]??=new Set()).add(x);
-    say(`✔ ${san} zu „${ch.name}“ hinzugefügt`,"#7fbf3f");setTimeout(()=>id==run&&restart(),2000);
-  }catch(e){say("Nicht gespeichert: "+e.message,"#e5605a");$("add").hidden=false}
+    say(`✔ ${san} added to “${ch.name}”`,"#7fbf3f");setTimeout(()=>id==run&&restart(),2000);
+  }catch(e){say("Not saved: "+e.message,"#e5605a");$("add").hidden=false}
 };
 $("sol").onclick=()=>{const s=tree[key(game.fen())];if(s&&game.turn()=="b"){arrows=[...s].map(u=>[u,"✓","#7b4fc9"]);draw()}};
 $("new").onclick=restart;
