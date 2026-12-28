@@ -196,8 +196,29 @@ async function masters(){
 }
 // ---------- Brett ----------
 const xy=s=>[(104-s.charCodeAt(0))*100,(s[1]-1)*100];
+// Eröffnungsnamen lokal: keine Wartezeit und keine Explorer-Anfrage
+let names=JSON.parse(localStorage.getItem("openings")||"null")||{};
+async function loadOpenings(){
+  if(Object.keys(names).length) return;
+  for(const l of "abcde"){
+    const lines=(await (await fetch(`https://raw.githubusercontent.com/lichess-org/chess-openings/master/${l}.tsv`)).text()).trim().split("\n").slice(1);
+    for(let i=0;i<lines.length;i++){
+      const [eco,name,pgn]=lines[i].split("\t"), c=new Chess();
+      for(const t of pgn.split(" ")) if(!t.endsWith(".")) c.move(t);
+      names[key(c.fen())]=eco+" "+name;
+      if(i%50==0) await new Promise(r=>setTimeout(r));
+    }
+    draw();
+  }
+  try{localStorage.setItem("openings",JSON.stringify(names))}catch{}
+}
+function openingName(){ // letzte benannte Stellung bis zum aktuellen Zug
+  const fens=[game.fen(),...game.history({verbose:true}).map(m=>m.before).reverse()];
+  return names[fens.map(key).find(k=>names[k])]||"";
+}
 function draw(){
   if(drag) return;
+  $("open").textContent=openingName();
   let h="";
   for(let r=0;r<8;r++) for(let f=0;f<8;f++){
     const s="hgfedcba"[f]+(r+1), last=game.history({verbose:true}).at(-1);
@@ -240,7 +261,6 @@ async function white(id){
     for(const m of data.moves) total+=n[fix(game,m.uci)]=m.white+m.draws+m.black;
   }catch(e){say(e.message,"#e5605a")}
   if(id!=run) return;
-  if(data?.opening) $("open").textContent=data.opening.eco+" "+data.opening.name;
   let list=[...new Set([...study,...Object.keys(n)])], w=list.map(u=>n[u]||0), sum=w.reduce((a,b)=>a+b,0);
   if(!sum){list=[...study];w=list.map(()=>1);sum=list.length}
   if(!sum) return say("No moves – tap New");
@@ -318,6 +338,7 @@ $("load").onclick=()=>{audio.resume();load()};
   for(const c of "wb") for(const p of "PNBRQK")
     pieces[c+p]=URL.createObjectURL(new Blob([await (await fetch(RAW+`piece/cburnett/${c+p}.svg`)).text()],{type:"image/svg+xml"}));
   draw();
+  loadOpenings().catch(()=>{});
   // selbst erzeugte Holzklicks, keine fremden Tondateien
   for(const [n,freq,len,noise] of [["Move",210,.1,.6],["Capture",140,.16,.75],["Error",110,.25,0]]){
     const rate=audio.sampleRate, buf=audio.createBuffer(1,rate*len|0,rate), d=buf.getChannelData(0); let smooth=0;
