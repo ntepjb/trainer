@@ -15,7 +15,7 @@ svg{user-select:none;-webkit-user-select:none;cursor:grab}image{pointer-events:n
 #open{height:20px;line-height:20px;margin:6px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #msg{min-height:20px}
 </style></head><body>
-<div><button id="new">New</button> <button id="sol">Solution</button> <button id="ana">Lichess ↗</button> <button id="cfg">⚙</button></div>
+<div><button id="side"></button> <button id="new">New</button> <button id="sol">Solution</button> <button id="ana">Lichess ↗</button> <button id="cfg">⚙</button></div>
 <div id="set" hidden><input id="url" placeholder="Study link"><input id="token" type="password" placeholder="Lichess API-Token"><input id="cc" placeholder="chess.com username (optional)"><button id="load">Save & load</button></div>
 <p id="open"></p><svg id="board" viewBox="0 0 800 800"></svg><div id="msg"></div>
 <div id="add" hidden><button id="yes">✚ Add to study</button> <button id="no">Different move</button></div>
@@ -26,6 +26,12 @@ import {Chess} from "https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm";
 const $=id=>document.getElementById(id), EX="https://explorer.lichess.org/", RAW="https://raw.githubusercontent.com/lichess-org/lila/master/public/";
 const key=f=>f.split(" ").slice(0,4).join(" "), uci=m=>m.from+m.to+(m.promotion||""), pct=(a,b)=>b?Math.round(100*a/b)+"%":"–";
 for(const f of ["url","token","cc"]) $(f).value=localStorage.getItem(f)||"";
+let me=localStorage.getItem("side")||"b", ccUser=null;
+const sideName=()=>me=="b"?"black":"white", sideLabel=()=>me=="b"?"Black":"White";
+// Feld in Spalte f, Zeile r (von links oben), je nach Brettausrichtung
+const squareName=(f,r)=>me=="b"?"hgfedcba"[f]+(r+1):"abcdefgh"[f]+(8-r);
+// nur das Kapitel "Black" bzw. "White"
+const ofSide=list=>list.filter(g=>(g.name||"").split(":").pop().trim().toLowerCase()==sideName());
 let drag=null, game=new Chess(), tree={}, starts=[], run=0, busy=true, sel=null, cand=null, adding=false, arrows=[], mark=null, own={}, cc={}, ccGames={}, ccReady=Promise.resolve();
 const pieces={}, sounds={}, audio=new AudioContext();
 const say=(t,c="#e8e8e8")=>{$("msg").textContent=t;$("msg").style.color=c};
@@ -59,18 +65,29 @@ function write(n){ if(!n.kids.length) return ""; const [m,...alt]=n.kids;
   return mv(n,m)+alt.map(a=>"( "+mv(n,a)+write(a)+") ").join("")+write(m); }
 function find(n,k){ if(key(n.fen)==k) return n; for(const c of n.kids){const f=find(c,k);if(f) return f;} }
 async function download(){
-  const m=$("url").value.match(/study\/(\w{8})(\/\w{8})?/); if(!m) throw Error("Invalid study link");
-  return parse((await (await api(`https://lichess.org/api/study/${m[1]}${m[2]||""}.pgn`)).text()).replace(/\r/g,""));
+  const m=$("url").value.match(/study\/(\w{8})/); if(!m) throw Error("Invalid study link");
+  return parse((await (await api(`https://lichess.org/api/study/${m[1]}.pgn`)).text()).replace(/\r/g,""));
 }
 async function load(){
   for(const f of ["url","token","cc"]) localStorage.setItem(f,$(f).value.trim());
-  say("Loading study …");
+  say("Loading study …"); $("side").textContent="⇅ "+sideLabel();
+  const id=++run; busy=true; tree={}; starts=[];
   try{
-    tree={};starts=[];
+    const chapters=ofSide(await download());
+    if(id!=run) return;
+    if(!chapters.length) throw Error(`No chapter named "${sideLabel()}" in this study`);
     const walk=n=>n.kids.forEach(c=>{(tree[key(n.fen)]??=new Set()).add(c.uci);walk(c)});
-    for(const g of await download()) if(g.root.kids.length){starts.push(g.root.fen);walk(g.root)}
-    $("set").hidden=true; ccReady=loadCC(); restart();
-  }catch(e){say(e.message,"#e5605a");$("set").hidden=false}
+    for(const g of chapters){starts.push(g.root.fen);walk(g.root)}
+    $("set").hidden=true;
+    const user=$("cc").value.trim().toLowerCase();
+    if(user!==ccUser){ccUser=user;ccReady=loadCC()}
+    restart();
+  }catch(e){
+    if(id!=run) return;
+    game=new Chess();arrows=[];mark=sel=cand=null;adding=false;$("add").hidden=true;
+    $("tab").innerHTML="";$("recent").textContent=$("masters").textContent="";draw();
+    say(e.message,"#e5605a");$("set").hidden=false;
+  }
 }
 // ---------- chess.com ----------
 async function loadCC(){
@@ -82,15 +99,17 @@ async function loadCC(){
       const {games}=await (await api(`https://api.chess.com/pub/player/${user}/games/${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,"0")}`)).json();
       let n=0;
       for(const g of games){
-        if(g.rules!="chess"||!g.rated||g.black.username.toLowerCase()!=user||!g.pgn) continue;
-        const out=g.black.result=="win"?0:g.white.result=="win"?2:1, c=new Chess();
+        if(g.rules!="chess"||!g.rated||!g.pgn) continue;
+        const side=g.black.username.toLowerCase()==user?"b":g.white.username.toLowerCase()==user?"w":null; if(!side) continue;
+        const won=g.white.result=="win"?"white":g.black.result=="win"?"black":null, c=new Chess();
+        const out=!won?1:won[0]==side?0:2;
         const sans=g.pgn.replace(/^\[.*\]$/gm,"").replace(/\{[^}]*\}|\d+\.+|1-0|0-1|1\/2-1\/2/g,"").trim().split(/\s+/).slice(0,30);
         const date=new Date(g.end_time*1000).toISOString();
         const info={white:{name:g.white.username,rating:g.white.rating},black:{name:g.black.username,rating:g.black.rating},
-          winner:out==0?"black":out==2?"white":null,year:date.slice(0,4),date};
-        const remember=ply=>{const list=ccGames[key(c.fen())]??=[];list.push({...info,url:g.url+"?move="+ply});
+          winner:won,year:date.slice(0,4),date};
+        const remember=ply=>{const list=ccGames[side+key(c.fen())]??=[];list.push({...info,url:g.url+"?move="+ply});
           list.sort((a,b)=>b.date.localeCompare(a.date));list.length=Math.min(list.length,5)};
-        try{let ply=0;for(const s of sans){remember(ply);const k=key(c.fen()),u=uci(c.move(s));((cc[k]??={})[u]??=[0,0,0])[out]++;ply++;}remember(ply)}catch{}
+        try{let ply=0;for(const s of sans){remember(ply);const k=key(c.fen()),u=uci(c.move(s));((cc[side+k]??={})[u]??=[0,0,0])[out]++;ply++;}remember(ply)}catch{}
         if(++n%20==0) await new Promise(r=>setTimeout(r));
       }
     }catch{}
@@ -112,7 +131,7 @@ async function pump(){
         catch(e){
           if(!e.message.includes("429")||tries>1) throw e;
           say("Lichess rate limit, waiting 1 minute …","#f0a030"); await wait(61000);
-          say(game.turn()=="b"?"Your move":"Continuing …");
+          say(game.turn()==me?"Your move":"Continuing …");
         }
       }
       j.res(JSON.parse((await r.text()).trim().split("\n").pop()));
@@ -133,7 +152,7 @@ function explorer(kind,fen,extra){
 async function playerData(fen){
   userName??=(await (await api("https://lichess.org/api/account")).json()).username;
   const d=new Date(), since=`${d.getFullYear()-1}-${String(d.getMonth()+1).padStart(2,"0")}`;
-  return explorer("player",fen,`player=${userName}&color=black&modes=rated&moves=100&recentGames=8&since=${since}`);
+  return explorer("player",fen,`player=${userName}&color=${sideName()}&modes=rated&moves=100&recentGames=8&since=${since}`);
 }
 // genaues Datum der Lichess-Partien (der Explorer nennt nur den Monat)
 const dates={};
@@ -157,15 +176,15 @@ async function recent(){
     if(fen!=game.fen()) return;
     const games=data.recentGames||[]; await addDates(games);
     if(fen!=game.fen()) return;
-    const li=games.map(x=>({...x,date:dates[x.id]||x.month||String(x.year),url:`https://lichess.org/${x.id}/black#${ply}`}));
-    gameList(box,"My last games",[...li,...(ccGames[key(fen)]||[])].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5));
+    const li=games.map(x=>({...x,date:dates[x.id]||x.month||String(x.year),url:`https://lichess.org/${x.id}/${sideName()}#${ply}`}));
+    gameList(box,"My last games",[...li,...(ccGames[me+key(fen)]||[])].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5));
   }catch(e){if(fen==game.fen()) box.textContent=e.message}
 }
 async function mine(fen){
     const data=await playerData(fen);
   await ccReady;
-  const c=new Chess(fen), li={}, out={}, other=cc[key(fen)]||{};
-  for(const m of data.moves) li[fix(c,m.uci)]=[m.black,m.draws,m.white];
+  const c=new Chess(fen), li={}, out={}, other=cc[me+key(fen)]||{};
+  for(const m of data.moves) li[fix(c,m.uci)]=me=="b"?[m.black,m.draws,m.white]:[m.white,m.draws,m.black];
   for(const u of new Set([...Object.keys(li),...Object.keys(other)])){
     const a=li[u]||[0,0,0], b=other[u]||[0,0,0];
     out[u]=[...a.map((x,i)=>x+b[i]),a[0]+a[1]+a[2],b[0]+b[1]+b[2]];
@@ -195,7 +214,7 @@ async function masters(){
   }catch(e){box.textContent=e.message}
 }
 // ---------- Brett ----------
-const xy=s=>[(104-s.charCodeAt(0))*100,(s[1]-1)*100];
+const xy=s=>me=="b"?[(104-s.charCodeAt(0))*100,(s[1]-1)*100]:[(s.charCodeAt(0)-97)*100,(8-s[1])*100];
 // Eröffnungsnamen lokal: keine Wartezeit und keine Explorer-Anfrage
 let names=JSON.parse(localStorage.getItem("openings")||"null")||{};
 async function loadOpenings(){
@@ -221,7 +240,7 @@ function draw(){
   $("open").textContent=openingName();
   let h="";
   for(let r=0;r<8;r++) for(let f=0;f<8;f++){
-    const s="hgfedcba"[f]+(r+1), last=game.history({verbose:true}).at(-1);
+    const s=squareName(f,r), last=game.history({verbose:true}).at(-1);
     const c=sel==s?"#829769":last&&(last.from==s||last.to==s)?((f+r)%2?"#92b166":"#c3d887"):(f+r)%2?"#8ca2ad":"#dee3e6";
     h+=`<rect data-s="${s}" x="${f*100}" y="${r*100}" width="100" height="100" fill="${c}"/>`;
     const p=game.get(s); if(p) h+=`<image data-p="${s}" href="${pieces[p.color+p.type.toUpperCase()]}" x="${f*100}" y="${r*100}" width="100" height="100"/>`;
@@ -250,7 +269,7 @@ function restart(){
 function next(id){
   if(id!=run) return;
   if(game.isGameOver()) return say("Game over");
-  if(game.turn()=="w"){busy=true;setTimeout(()=>white(id),600);return}
+  if(game.turn()!=me){busy=true;setTimeout(()=>white(id),600);return}
   busy=false; adding=!tree[key(game.fen())]; say(adding?"✚ NEW: your move will be added to the study":"Your move",adding?"#f0a030":undefined);draw();
 }
 async function white(id){
@@ -287,7 +306,7 @@ function attempt(from,to){
 const board=$("board");
 function point(e){const b=board.getBoundingClientRect();return [(e.clientX-b.left)/b.width*800,(e.clientY-b.top)/b.height*800]}
 function square(e){const [x,y]=point(e),f=Math.floor(x/100),r=Math.floor(y/100);
-  return f>=0&&f<8&&r>=0&&r<8?"hgfedcba"[f]+(r+1):null}
+  return f>=0&&f<8&&r>=0&&r<8?squareName(f,r):null}
 function follow(e){
   const img=board.querySelector(`image[data-p="${drag}"]`), [x,y]=point(e);
   img.setAttribute("x",x-50);img.setAttribute("y",y-50);
@@ -295,7 +314,7 @@ function follow(e){
 }
 board.onpointerdown=e=>{
   e.preventDefault(); audio.resume(); const s=square(e); if(e.button||busy||!s) return;
-  if(game.get(s)?.color=="b"){sel=s;mark=null;draw();drag=s;board.setPointerCapture(e.pointerId);follow(e)}
+  if(game.get(s)?.color==me){sel=s;mark=null;draw();drag=s;board.setPointerCapture(e.pointerId);follow(e)}
   else if(sel){const f=sel;sel=null;attempt(f,s);draw()}
 };
 board.onpointermove=e=>{if(drag) follow(e)};
@@ -310,7 +329,7 @@ $("no").onclick=()=>{game.undo();cand=mark=null;$("add").hidden=true;masters();r
 $("yes").onclick=async()=>{
   const {fen,u,san}=cand, id=run; $("add").hidden=true; say("Saving …","#f0a030");
   try{
-    const chapters=await download(), before=new Chess(fen); let ch,node,line=[[fen,u,san]];
+    const chapters=ofSide(await download()), before=new Chess(fen); let ch,node,line=[[fen,u,san]];
     const search=k=>chapters.find(c=>node=find(c.root,k));
     ch=search(key(fen));
     if(!ch){const c=new Chess(game.fen());c.undo();
@@ -329,12 +348,14 @@ $("yes").onclick=async()=>{
     say(`✔ ${san} added to “${ch.name}”`,"#7fbf3f");setTimeout(()=>id==run&&restart(),2000);
   }catch(e){say("Not saved: "+e.message,"#e5605a");$("add").hidden=false}
 };
-$("sol").onclick=()=>{const s=tree[key(game.fen())];if(s&&game.turn()=="b"){arrows=[...s].map(u=>[u,"✓","#7b4fc9"]);draw()}};
+$("sol").onclick=()=>{const s=tree[key(game.fen())];if(s&&game.turn()==me){arrows=[...s].map(u=>[u,"✓","#7b4fc9"]);draw()}};
 $("new").onclick=restart;
+$("side").onclick=()=>{me=me=="b"?"w":"b";localStorage.setItem("side",me);load()};
 $("cfg").onclick=()=>$("set").hidden=!$("set").hidden;
-$("ana").onclick=()=>window.open("https://lichess.org/analysis/standard/"+game.fen().replaceAll(" ","_")+"?color=black");
+$("ana").onclick=()=>window.open("https://lichess.org/analysis/standard/"+game.fen().replaceAll(" ","_")+"?color="+sideName());
 $("load").onclick=()=>{audio.resume();load()};
 (async()=>{
+  $("side").textContent="⇅ "+sideLabel();
   for(const c of "wb") for(const p of "PNBRQK")
     pieces[c+p]=URL.createObjectURL(new Blob([await (await fetch(RAW+`piece/cburnett/${c+p}.svg`)).text()],{type:"image/svg+xml"}));
   draw();
